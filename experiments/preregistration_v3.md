@@ -135,3 +135,5 @@
 ## 修订记录
 
 （暂无）
+
+- **修订 1（2026-12-02，执行记录，不改设计、假设、检验和读法）：** ① 11-25 服务器时钟 09:36，DeepSeek 余额不足（402），`Clab_ws_12`、`Blab_ws_12` 未执行，按 `prereg-v2` 第 8 节第 2 条移到 `_not_executed/`；充值后于 12-01 12:42 用同一命令原位重跑（运行器标签 `confirm_v3b`），不占名额。160 位于 12-02 00:01 全部跑完。② `run_matrix.classify` 只对代号 `B`/`C` 记录 `reflection_read_count`，v3 的 `Blab`/`Llab`/`Clab` 在 `run_meta.json` 中为 null，第 8 条“反思读入不为 0 即排除补跑”运行时没有自动执行；取回后由独立重算从 `safelab_trace.jsonl` 补查，120 次都是 0，没有应排除的运行。结果见 `experiments/results/confirm_v3/results.md`。
