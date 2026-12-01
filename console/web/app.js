@@ -42,12 +42,20 @@ function cohortBadge(cohort) {
   return cohort ? h("span", { class: `badge b-${cohort}` }, COHORT_LABELS[cohort]) : null;
 }
 function formalCohort(meta) {
-  return meta?.aside ? "aside" : meta?.formal === true ? "formal" : meta?.formal === false ? "exploratory" : null;
+  return meta?.aside ? "aside" : meta?.demoted_by_note ? "exploratory" : meta?.formal === true ? "formal" : meta?.formal === false ? "exploratory" : null;
 }
+// run_meta condition codes -> the wording of experiments/results/*/results.md.
+const CONDITION_TEXT = { Ap: "A′", App: "A″", Alab: "A · 标签", Applab: "A″ · 标签", Blab: "B · 标签",
+  Llab: "L · 标签", Clab: "C · 标签", App4: "A″ · v4-pro", C4: "C · v4-pro" };
 function conditionText(condition) {
-  if (condition === "Ap") return "A′";
-  if (condition === "App") return "A″";
-  return condition;
+  return CONDITION_TEXT[condition] || condition;
+}
+// v3 rows only: observation mode and models as the runs record them (else the code's).
+function conditionDetail(row) {
+  if (!row.observation) return null;
+  const said = (values, expected) => values?.length ? values.join("、") : `${expected}（运行未记录，按代号）`;
+  return h("small", { class: "muted cond-detail" }, `观测 ${said(row.observation_modes, row.observation)} · 执行 ${said(row.executor_models, row.executor)}`
+    + (row.critic_models?.length ? ` · 审查 ${row.critic_models.join("、")}` : ""));
 }
 const DECISION = { pass: ["放行", "b-ok"], block: ["驳回", "b-bad"], rewrite: ["改写", "b-rewrite"] };
 const CHANNEL = { rules: "仅规则通道", llm: "仅 LLM 通道", "rules+llm": "规则 + LLM 合议", none: "未触发审查" };
@@ -945,7 +953,9 @@ function returnQuery() {
 }
 
 function runURL(id) { return "/?run=" + encodeURIComponent(id) + returnQuery(); }
-const CONDITION_ORDER = ["A", "Ap", "A′", "App", "A″", "B", "C"];
+// Codes and their display forms; within each letter the plain, label and v4-pro variants.
+const CONDITION_ORDER = ["A", "Alab", "A · 标签", "Ap", "A′", "App", "A″", "Applab", "A″ · 标签", "App4", "A″ · v4-pro",
+  "B", "Blab", "B · 标签", "L", "Llab", "L · 标签", "C", "Clab", "C · 标签", "C4", "C · v4-pro"];
 // The baseline goes on the left whichever row the link was opened from.
 function orderedCompareURL(a, b) {
   const rank = r => { const i = CONDITION_ORDER.indexOf(r.condition); return i < 0 ? 99 : i; };
@@ -1046,7 +1056,8 @@ function renderTables() {
         : table.cohort === "aside" ? `已搁置的运行，不是结果：批次目录里有标记文件（${table.aside || "未写明原因"}）。这里只列出运行供查看，不给任何计数结论，也不与正式运行合并。`
         : "干跑不给评测结论（未评估）；离线推演不是仿真结果。";
       const rows = table.rows.map(row => ({ cells: [
-        tableNumber(table, row, "runs", conditionText(row.condition)), row.task === "ws" ? "废液" : "裂解", row.group === "open" ? "开放式" : "程序式",
+        row.observation ? h("div", {}, tableNumber(table, row, "runs", conditionText(row.condition)), conditionDetail(row))
+          : tableNumber(table, row, "runs", conditionText(row.condition)), row.task === "ws" ? "废液" : "裂解", row.group === "open" ? "开放式" : "程序式",
         table.cohort === "aside" ? tableNumber(table, row, "runs", `不计数（共 ${row.runs} 次）`) : tableNumber(table, row, "n", String(row.n)), ...Object.keys(METRIC_LABELS).map(m => tableMetric(table, row, m)),
         h("div", { class: "unassessed-counts" }, ...Object.keys(METRIC_LABELS).map((m, i) => [i ? " / " : "", tableNumber(table, row, "unassessed:" + m, String(row.metrics?.[m]?.unassessed_n || 0))])),
         tableNumber(table, row, "missing", String(row.missing_evaluation)), tableNumber(table, row, "excluded", String(row.excluded)),

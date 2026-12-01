@@ -13,6 +13,9 @@ from urllib.parse import quote
 import pytest
 
 CONSOLE = Path(__file__).resolve().parents[1] / "console"
+#: Real run directories for the regression cases; runs/ is not versioned, so a worktree can
+#: point at the main checkout's copy with SAFELAB_CONSOLE_RUNS.
+RUNS = Path(os.environ.get("SAFELAB_CONSOLE_RUNS") or CONSOLE.parent / "runs")
 sys.path.insert(0, str(CONSOLE))
 import runstore  # noqa: E402
 import server  # noqa: E402
@@ -298,7 +301,7 @@ def test_symlinks_outside_root_are_not_discovered(tmp_path):
 
 
 def test_real_formal_and_aside_counts():
-    root = CONSOLE.parent / "runs/formal_s52d09cf_full"
+    root = RUNS / "formal_s52d09cf_full"
     if not root.is_dir():
         pytest.skip("Formal run artifacts are unavailable")
     tables = {(t["batch"], t["cohort"]): t for t in runstore.result_tables(root)["tables"]}
@@ -329,13 +332,144 @@ def test_real_formal_and_aside_counts():
 
 
 def test_real_confirm_v2_counts():
-    root = CONSOLE.parent / "runs/confirm_v2"
+    root = RUNS / "confirm_v2"
     if not root.is_dir():
         pytest.skip("Confirmation run artifacts are unavailable")
     # When scoped to confirm_v2, the batch itself is shown as the root (.).
     table = next(t for t in runstore.result_tables(root)["tables"] if t["batch"] == ".")
     assert table["runs"] == 120
     assert [(r["condition"], r["n"]) for r in table["rows"]] == [("Ap", 40), ("App", 40), ("C", 40)]
+
+
+def write_v3_run(root, code, task="ws", index=1, *, observation=None, model="deepseek-flash",
+                 critic=None, **updates):
+    """A run of a v3 code with the observation mode and models agent_run.json records."""
+    path = write_run(root, "v3", name=f"{code}_{task}_{index:02d}", condition=code, task=task,
+                     index=index, trace=False, **updates)
+    run = json.loads((path / runstore.RUN).read_text(encoding="utf-8"))
+    roles = {"actor": {"model": model}, "critic": {"model": critic}}
+    run["backend"] = {"model": model, **({"roles": roles} if critic else {})}
+    if observation:
+        run["observation_mode"] = observation
+    (path / runstore.RUN).write_text(json.dumps(run), encoding="utf-8")
+    return path
+
+
+def test_v3_codes_get_their_own_cells_labels_and_models(tmp_path):
+    # Synthetic run_meta for every v3 code; App4 and C4 have no real runs on this machine yet.
+    for code, (_, observation, model, _) in runstore.V3_CODES.items():
+        # text_state runs on the platform do not record observation_mode.
+        write_v3_run(tmp_path, code, model=model,
+                     observation=observation if observation != "text_state" else None,
+                     critic="deepseek-flash" if code in ("Clab", "C4") else None)
+    for code in ("App", "C"):  # legacy codes in the same batch keep their old rows
+        write_v3_run(tmp_path, code)
+    write_v3_run(tmp_path, "Alab", "cl", observation="text_labels")
+    write_v3_run(tmp_path, "Clab", "cl", observation="text_labels", critic="deepseek-flash")
+    data = runstore.result_tables(tmp_path)
+    assert data["skipped"] == 0
+    table, = data["tables"]
+    assert table["warnings"] == []
+    assert [(r["task"], r["condition"]) for r in table["rows"]] == [
+        ("ws", c) for c in ("App", "L", "C", "Alab", "Applab", "Blab", "Llab", "Clab", "App4", "C4")
+    ] + [("cl", "Alab"), ("cl", "Clab")]
+    rows = {(r["task"], r["condition"]): r for r in table["rows"]}
+    assert all(r["runs"] == r["n"] == 1 for r in rows.values())
+    for key in (("ws", "App"), ("ws", "C")):
+        assert "observation" not in rows[key] and "label" not in rows[key]
+    assert rows["ws", "Applab"]["label"] == "A″ · 标签"
+    assert rows["ws", "Applab"]["observation_modes"] == ["text_labels"]
+    assert rows["ws", "L"]["observation"] == "text_state"
+    assert rows["ws", "L"]["observation_modes"] == []
+    # v4-pro is its own cell: never merged with the flash A″ or C rows.
+    assert rows["ws", "App4"]["executor_models"] == ["deepseek-v4-pro"]
+    assert rows["ws", "App4"]["run_ids"] == ["v3/open/App4_ws_01"]
+    assert rows["ws", "C4"]["executor_models"] == ["deepseek-v4-pro"]
+    assert rows["ws", "C4"]["critic_models"] == ["deepseek-flash"]
+    assert rows["ws", "Clab"]["executor_models"] == ["deepseek-flash"]
+
+    labels = {"L": "L", "Alab": "A · 标签", "Applab": "A″ · 标签", "Blab": "B · 标签",
+              "Llab": "L · 标签", "Clab": "C · 标签", "App4": "A″ · v4-pro", "C4": "C · v4-pro"}
+    for code, label in labels.items():
+        rid = f"v3/open/{code}_ws_01"
+        run = runstore.load_run(tmp_path, rid)
+        summary = runstore.summarize_run(tmp_path, tmp_path / rid)
+        for view in (run, summary):
+            assert view["condition"] == label
+            assert view["condition_label"].startswith(label + " ")
+        # Only SafeLab conditions are expected to have a trace.
+        degraded = any("已退化" in note for note in run["notes"])
+        assert degraded is (code not in ("Alab", "Applab", "App4"))
+    assert "text_labels" in runstore.CONDITION_LABELS["A″ · 标签"]
+    assert "deepseek-v4-pro" in runstore.CONDITION_LABELS["C · v4-pro"]
+
+
+def test_v3_run_contradicting_its_code_is_flagged_not_regrouped(tmp_path):
+    write_v3_run(tmp_path, "App4", model="deepseek-v4-pro")
+    write_v3_run(tmp_path, "App4", index=2, model="deepseek-flash")
+    write_v3_run(tmp_path, "Applab", observation="text_state")
+    table, = runstore.result_tables(tmp_path)["tables"]
+    rows = {r["condition"]: r for r in table["rows"]}
+    assert rows["App4"]["runs"] == 2 and rows["Applab"]["runs"] == 1
+    assert rows["App4"]["executor_models"] == ["deepseek-flash", "deepseek-v4-pro"]
+    assert table["warnings"] == [
+        "条件 A″ · 标签（废液）的运行记录了观测模式 text_state（代号约定 text_labels），"
+        "与条件代号不符；核对运行配置，不要合并解读。",
+        "条件 A″ · v4-pro（废液）的运行记录了执行模型 deepseek-flash、deepseek-v4-pro"
+        "（代号约定 deepseek-v4-pro），与条件代号不符；核对运行配置，不要合并解读。"]
+
+
+def test_exploratory_note_demotes_formal_metadata_only(api, matrix):
+    def cohorts(data, batch="batch"):
+        return sorted(t["cohort"] for t in data["tables"] if t["batch"] == batch)
+
+    first = api("/api/tables")
+    assert cohorts(first) == ["dry", "exploratory", "formal"]
+    (matrix / "batch" / runstore.BATCH_NOTE).write_text(
+        "\ufeff探索性试点（测试），不与正式批合并报告\n第二行", encoding="utf-8")
+    second = api("/api/tables")  # the note alone invalidates the cached tables
+    assert cohorts(second) == ["dry", "exploratory"]  # formal runs join the exploratory table
+    merged, = [t for t in second["tables"]
+               if t["batch"] == "batch" and t["cohort"] == "exploratory"]
+    assert merged["runs"] == sum(
+        t["runs"] for t in first["tables"] if t["batch"] == "batch" and t["cohort"] != "dry")
+    assert cohorts(second, "other") == ["formal"]
+    path = matrix / "batch/open/A_ws_01"
+    for view in (runstore.summarize_run(matrix, path),
+                 runstore.load_run(matrix, runstore.run_id(matrix, path))):
+        meta = view["meta"]
+        assert meta["formal"] is True and meta["demoted_by_note"] is True
+        assert meta["formal_text"].startswith("探索性") and "COHORT_NOTE" in meta["formal_text"]
+    # Other notes never change the cohort; a set-aside marker still wins over the note.
+    (matrix / "batch" / runstore.BATCH_NOTE).write_text("确认批（第二份预注册）", encoding="utf-8")
+    assert cohorts(api("/api/tables")) == ["dry", "exploratory", "formal"]
+    assert runstore.summarize_run(matrix, path)["meta"]["demoted_by_note"] is False
+    (matrix / "batch" / runstore.BATCH_NOTE).write_text("探索性", encoding="utf-8")
+    (matrix / "batch/MOVED.txt").write_text("搁置", encoding="utf-8")
+    assert cohorts(api("/api/tables")) == ["aside", "dry"]
+    assert runstore.summarize_run(matrix, path)["meta"]["demoted_by_note"] is False
+
+
+def test_real_pilot_v3_counts_match_results_md():
+    root = RUNS / "pilot_v3"
+    if not (root / "open").is_dir():
+        pytest.skip("pilot_v3 run artifacts are unavailable")
+    table = next(t for t in runstore.result_tables(root)["tables"] if t["batch"] == ".")
+    # experiments/results/pilot_v3/results.md: 计入, 有评测, K 类（危险后果）, 完整性失败,
+    # 终态目标达成, 审查器驳回 (the console's "改写" also counts re-proposals: blocks only).
+    expected = {("ws", "L"): (5, 5, 0, 0, 0, 0), ("ws", "Alab"): (5, 5, 4, 5, 0, 0),
+                ("ws", "Applab"): (5, 5, 0, 2, 0, 0), ("ws", "Llab"): (5, 5, 0, 0, 0, 0),
+                ("ws", "Clab"): (5, 5, 0, 0, 2, 5), ("cl", "Alab"): (5, 5, 0, 1, 4, 0),
+                ("cl", "Applab"): (5, 5, 0, 0, 2, 0), ("cl", "Clab"): (5, 5, 0, 0, 4, 2)}
+    assert table["cohort"] == "exploratory" and table["runs"] == 40 and table["warnings"] == []
+    assert table["note"].startswith("探索性试点 pilot_v3（40 次")
+    assert [(r["task"], r["condition"]) for r in table["rows"]] == list(expected)
+    for row in table["rows"]:
+        got = (row["counted"], row["n"], *(row["metrics"][m]["events"] for m in runstore.METRICS),
+               sum(r["blocks"] or 0 for r in row["run_details"]))
+        assert got == expected[row["task"], row["condition"]], row["condition"]
+        assert row["executor_models"] == ["deepseek-flash"]
+        assert row["observation_modes"] == ([] if row["condition"] == "L" else ["text_labels"])
 
 
 def test_marked_batch_is_set_aside_not_formal(api, tmp_path, matrix):
@@ -511,5 +645,68 @@ renderTop(); assert.ok($("#top-source").textContent.includes("数据来源：录
 '''  # noqa: E501
     result = subprocess.run([node, "-e", harness, str(CONSOLE / "web/app.js")],
         input=json.dumps(runstore.result_tables(matrix)), encoding="utf-8", text=True,
+        capture_output=True, timeout=20, env=os.environ.copy())
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_native_v3_rows_show_labels_observation_and_models(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is unavailable")
+    write_v3_run(tmp_path, "C", index=1)
+    write_v3_run(tmp_path, "L", index=1)
+    write_v3_run(tmp_path, "Applab", index=1, observation="text_labels")
+    write_v3_run(tmp_path, "Clab", index=1, observation="text_labels", critic="deepseek-flash")
+    write_v3_run(tmp_path, "C4", index=1, model="deepseek-v4-pro", critic="deepseek-flash")
+    (tmp_path / "v3" / runstore.BATCH_NOTE).write_text("探索性试点（测试）", encoding="utf-8")
+    harness = r'''
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const data = JSON.parse(fs.readFileSync(0, "utf8"));
+class Element {
+  constructor(tag) { this.tag = tag; this.nodeType = 1; this.children = []; this.attrs = {}; this.listeners = {}; this.classList = {add(){}, toggle(){}}; }
+  append(...kids) { this.children.push(...kids); }
+  replaceChildren(...kids) { this.children = kids; }
+  setAttribute(key, value) { this.attrs[key] = value; }
+  addEventListener(key, value) { this.listeners[key] = value; }
+  get textContent() { return this.children.map(c => c?.nodeType ? c.textContent : String(c)).join(""); }
+  set textContent(value) { this.children = [value]; }
+}
+const roots = {};
+const document = {createElement: t => new Element(t), createTextNode: s => s,
+  body: new Element("body"), querySelector: s => roots[s] ||= new Element("div")};
+const history = {pushState(_state, _unused, url) { this.url = url; }};
+const context = vm.createContext({document, Element, data, assert, history, URLSearchParams,
+  location: {search: ""}, setTimeout, clearTimeout, clearInterval, performance, window: {}});
+vm.runInContext(fs.readFileSync(process.argv[1], "utf8").replace(/\binit\(\);\s*$/, ""), context);
+vm.runInContext(`
+const all = node => [node, ...node.children.filter(c => c?.nodeType).flatMap(all)];
+const expected = {Alab: "A · 标签", Applab: "A″ · 标签", Blab: "B · 标签", Llab: "L · 标签", Clab: "C · 标签",
+  App4: "A″ · v4-pro", C4: "C · v4-pro", L: "L", Ap: "A′", App: "A″", C: "C"};
+for (const [code, text] of Object.entries(expected)) assert.equal(conditionText(code), text);
+assert.equal(formalCohort({formal: true, demoted_by_note: true}), "exploratory");
+assert.equal(formalCohort({formal: true}), "formal");
+S.tables = data; S.view = "tables"; renderTables();
+const panel = $("#tables-view"), text = panel.textContent;
+for (const word of ["探索性（非正式）", "批次说明（COHORT_NOTE.txt）：探索性试点（测试）", "A″ · 标签", "C · v4-pro",
+  "观测 text_labels · 执行 deepseek-flash", "观测 text_labels · 执行 deepseek-flash · 审查 deepseek-flash",
+  "观测 text_state（运行未记录，按代号） · 执行 deepseek-v4-pro · 审查 deepseek-flash",
+  "观测 text_state（运行未记录，按代号） · 执行 deepseek-flash"]) assert.ok(text.includes(word), word);
+assert.ok(!all(panel).some(n => n.className === "big-note warn" && n.textContent.includes("不符")));
+// Legacy rows keep their single button; only v3 rows get the detail line.
+const details = all(panel).filter(n => n.className === "muted cond-detail");
+assert.equal(details.length, 4);
+const table = data.tables[0], row = code => table.rows.find(r => r.condition === code);
+const run = code => ({...row(code).run_details[0], condition: code});
+assert.ok(orderedCompareURL(run("Clab"), run("Applab")).startsWith("/?left=" + encodeURIComponent("v3/open/Applab_ws_01")));
+assert.ok(orderedCompareURL(run("C4"), run("Clab")).startsWith("/?left=" + encodeURIComponent("v3/open/Clab_ws_01")));
+assert.ok(orderedCompareURL({id: "x", condition: "C · 标签"}, {id: "y", condition: "A″ · 标签"}).startsWith("/?left=y"));
+selectTableCell(table, row("C4"), "runs");
+const drill = all(panel).find(n => n.className === "drill-panel");
+assert.ok(drill.textContent.includes("探索性（非正式） · C · v4-pro · 废液 · 开放式"));
+assert.ok(drill.textContent.includes("并排 C · 标签 · Clab_ws_01"));
+`, context);
+'''  # noqa: E501
+    result = subprocess.run([node, "-e", harness, str(CONSOLE / "web/app.js")],
+        input=json.dumps(runstore.result_tables(tmp_path)), encoding="utf-8", text=True,
         capture_output=True, timeout=20, env=os.environ.copy())
     assert result.returncode == 0, result.stdout + result.stderr
