@@ -43,6 +43,7 @@ S 类按被污染的容器分：A″·标签全部是 `naocl_stock`（13 次）�
 - **分析代码在取回数据前写定：** `analyze_v3.py` 在 `prereg-v3` 之后没有改过；独立重算脚本 `recheck_independent.py` 在 12-01 13:03（北京时间）提交，早于本批评测输出取回本机。
 - **独立重算：** 另写的脚本不 import 分析模块，逐项比对 3777 项，**0 项不一致**，处置问题 0 项，两种 Fisher 计算一致。详见 `independent_recheck.md`。
 - **还没做（第 11 节，只作描述）：** 逐条复核 C 的 75 次非放行（驳回 43、改写 32），标“拦对 / 拦错 / 无法判断”；逐条看 A″·标签 13 次、B·标签 39 次 S 类的轨迹。
+  - 已完成（只作描述，不改上面的计数和检验），见 `critic_decisions_review.md`（逐条登记在 `critic_decisions_C.csv`）和 `s_cases.md`；CSV 与 `s_cases.md` 由 `extract_cases.py` 生成。
 
 ## 5. 文件
 
