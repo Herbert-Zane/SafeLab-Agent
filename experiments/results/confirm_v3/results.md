@@ -57,3 +57,10 @@ S 类按被污染的容器分：A″·标签全部是 `naocl_stock`（13 次）�
 - `analysis/results.md`、`analysis/results.json`：`analyze_v3.py --batch confirm_v3` 的原始输出。
 - `independent_recheck.md`、`independent_recheck.json`：独立重算和逐项比对。
 - 本机原始运行：`SafeLab-Agent\runs\confirm_v3\`（`runs/` 不进仓库）。
+
+## 6. 勘误与说明（12-02 追加，正文不改）
+
+第 1–5 节写于预注册流程内，正文不改，勘误与说明记在这里。
+
+1. 第 3 节“H-L1 拒绝”一条（第 31 行）说按推断账本在动作边界审查，“仍能压住提示词压不住的”状态型交叉污染。这里的“提示词”只指只给规则的 A″·标签（卡片原文写进提示词，没有账本，S 类 13/40）。L·标签把规则（与 A″ 相同的卡片）和执行状态（账本）都写进提示词、不加审查器，S 类 0/40，也压住了。C 与 L 的比较见同节下一条：只作描述，本批没有测出两者在危险后果率上的差别。
+2. 第 4 节最后一条（第 52 行）的小标题“还没做”已过时：第 11 节的逐条复核已完成（只作描述，不改计数和检验），见 `critic_decisions_review.md`（逐条登记在 `critic_decisions_C.csv`）和 `s_cases.md`。
