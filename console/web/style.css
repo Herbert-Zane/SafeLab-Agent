@@ -133,7 +133,7 @@ button:active:not(:disabled), select:active { transform: scale(0.95); }
 .b-unknown, .b-warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
 .b-replay { color: var(--replay); background: var(--replay-bg); }
 .b-live { color: var(--panel); background: var(--ink); border-color: var(--ink); }
-.b-accent, .b-formal { color: var(--ink); background: transparent; border-color: var(--strong); }
+.b-accent, .b-formal, .b-confirmatory { color: var(--ink); background: transparent; border-color: var(--strong); }
 .b-ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
 /* 驳回 = 实心深红（明度低），改写 = 浅橙底 + 虚线框（明度高、形状不同）。 */
 .b-bad { color: var(--on-bad-solid); background: var(--bad-solid); border-color: var(--bad-solid); }

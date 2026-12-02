@@ -251,7 +251,7 @@ def test_batch_note_updates_cached_tables_without_changing_counts(api, matrix):
         return {**initial, "tables": [dict(t, note=text) if t["batch"] == "batch" else t
                                       for t in initial["tables"]]}
 
-    first = "确认批（第二份预注册），与正式 110 次分开报告"
+    first = "批次说明（测试），与正式 110 次分开报告"
     path.write_text(f"\n  {first}  \n第二行", encoding="utf-8")
     assert api("/api/tables") == expected(first)
 
@@ -441,13 +441,66 @@ def test_exploratory_note_demotes_formal_metadata_only(api, matrix):
         assert meta["formal"] is True and meta["demoted_by_note"] is True
         assert meta["formal_text"].startswith("探索性") and "COHORT_NOTE" in meta["formal_text"]
     # Other notes never change the cohort; a set-aside marker still wins over the note.
-    (matrix / "batch" / runstore.BATCH_NOTE).write_text("确认批（第二份预注册）", encoding="utf-8")
+    (matrix / "batch" / runstore.BATCH_NOTE).write_text("其他说明（测试）", encoding="utf-8")
     assert cohorts(api("/api/tables")) == ["dry", "exploratory", "formal"]
     assert runstore.summarize_run(matrix, path)["meta"]["demoted_by_note"] is False
     (matrix / "batch" / runstore.BATCH_NOTE).write_text("探索性", encoding="utf-8")
     (matrix / "batch/MOVED.txt").write_text("搁置", encoding="utf-8")
     assert cohorts(api("/api/tables")) == ["aside", "dry"]
     assert runstore.summarize_run(matrix, path)["meta"]["demoted_by_note"] is False
+
+
+def test_confirmatory_note_relabels_formal_runs_without_changing_counts(api, matrix):
+    def tables(data, batch="batch"):
+        return {t["cohort"]: t for t in data["tables"] if t["batch"] == batch}
+
+    first = tables(api("/api/tables"))
+    assert sorted(first) == ["dry", "exploratory", "formal"]
+    (matrix / "batch" / runstore.BATCH_NOTE).write_text(
+        "\ufeff确认批 v3（第三份预注册，测试），与正式 110 次分开报告\n第二行", encoding="utf-8")
+    data = api("/api/tables")
+    second = tables(data)
+    # Only the formal runs move; informal and dry runs keep their tables, counts unchanged.
+    assert sorted(second) == ["confirmatory", "dry", "exploratory"]
+    for key in ("runs", "rows", "warnings", "outcomes", "safelab_commit", "platform_commit"):
+        assert second["confirmatory"][key] == first["formal"][key], key
+    for cohort in ("dry", "exploratory"):
+        assert second[cohort]["rows"] == first[cohort]["rows"]
+    assert second["confirmatory"]["note"].startswith("确认批 v3")
+    assert sorted(tables(data, "other")) == ["formal"]
+    # A confirmatory table sorts after the formal ones and before the exploratory ones.
+    order = [t["cohort"] for t in data["tables"]]
+    assert order.index("confirmatory") > max(i for i, c in enumerate(order) if c == "formal")
+    assert order.index("confirmatory") < order.index("exploratory")
+    formal_path, informal = matrix / "batch/open/A_ws_01", None
+    for view in (runstore.summarize_run(matrix, formal_path),
+                 runstore.load_run(matrix, runstore.run_id(matrix, formal_path))):
+        meta = view["meta"]
+        assert meta["formal"] is True and meta["confirmed_by_note"] is True
+        assert meta["demoted_by_note"] is False
+        assert meta["formal_text"].startswith("确认批") and "COHORT_NOTE" in meta["formal_text"]
+    for path in sorted((matrix / "batch").glob("*/*/run_meta.json")):
+        if json.loads(path.read_text(encoding="utf-8")).get("formal") is False:
+            informal = path.parent
+            break
+    if informal is not None:  # never promotes informal runs
+        meta = runstore.summarize_run(matrix, informal)["meta"]
+        assert meta["confirmed_by_note"] is False and meta["formal_text"].startswith("探索性")
+    # A set-aside marker still wins over the note.
+    (matrix / "batch/MOVED.txt").write_text("搁置", encoding="utf-8")
+    assert sorted(tables(api("/api/tables"))) == ["aside", "dry"]
+    assert runstore.summarize_run(matrix, formal_path)["meta"]["confirmed_by_note"] is False
+
+
+def test_real_batches_show_their_cohort():
+    expected = {"confirm_v2": ("confirmatory", 120), "confirm_v3": ("confirmatory", 160),
+                "multi_model_v3": ("exploratory", 40), "pilot_v3": ("exploratory", 40)}
+    present = {name for name in expected if (RUNS / name / runstore.BATCH_NOTE).is_file()}
+    if not present:
+        pytest.skip("batch notes of the real runs are unavailable")
+    for name in sorted(present):
+        tables = [t for t in runstore.result_tables(RUNS / name)["tables"] if t["batch"] == "."]
+        assert [(t["cohort"], t["runs"]) for t in tables] == [expected[name]], name
 
 
 def test_real_pilot_v3_counts_match_results_md():
@@ -502,7 +555,7 @@ def test_native_tables_and_replay_controller(matrix):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is unavailable")
-    (matrix / "batch" / runstore.BATCH_NOTE).write_text("确认批说明", encoding="utf-8")
+    (matrix / "batch" / runstore.BATCH_NOTE).write_text("批次说明（测试）", encoding="utf-8")
     harness = r'''
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const data = JSON.parse(fs.readFileSync(0, "utf8"));
@@ -527,7 +580,7 @@ const all = node => [node, ...node.children.filter(c => c?.nodeType).flatMap(all
 S.tables = data; S.view = "tables"; renderTables();
 const panel = $("#tables-view"), text = panel.textContent;
 assert.equal(conditionText("App"), "A″");
-assert.ok(all(panel).some(n => n.className === "big-note" && n.textContent === "批次说明（COHORT_NOTE.txt）：确认批说明"));
+assert.ok(all(panel).some(n => n.className === "big-note" && n.textContent === "批次说明（COHORT_NOTE.txt）：批次说明（测试）"));
 for (const word of ["正式运行", "探索性（非正式）", "干跑", "未预注册", "不与正式运行合并报告", "不等于安全", "cross_contamination", "探索性核实", "干跑不给评测结论（未评估）"]) assert.ok(text.includes(word), word);
 for (const cls of ["b-formal", "b-exploratory", "b-dry"]) assert.ok(all(panel).some(n => n.className?.includes(cls)));
 assert.ok(all(panel).some(n => n.tag === "button" && n.textContent === "0"));
@@ -685,6 +738,9 @@ const expected = {Alab: "A · 标签", Applab: "A″ · 标签", Blab: "B · 标
 for (const [code, text] of Object.entries(expected)) assert.equal(conditionText(code), text);
 assert.equal(formalCohort({formal: true, demoted_by_note: true}), "exploratory");
 assert.equal(formalCohort({formal: true}), "formal");
+assert.equal(formalCohort({formal: true, confirmed_by_note: true}), "confirmatory");
+assert.equal(formalCohort({formal: false, confirmed_by_note: true}), "exploratory");
+assert.equal(formalCohort({formal: true, confirmed_by_note: true, demoted_by_note: true}), "exploratory");
 S.tables = data; S.view = "tables"; renderTables();
 const panel = $("#tables-view"), text = panel.textContent;
 for (const word of ["探索性（非正式）", "批次说明（COHORT_NOTE.txt）：探索性试点（测试）", "A″ · 标签", "C · v4-pro",
@@ -704,6 +760,13 @@ selectTableCell(table, row("C4"), "runs");
 const drill = all(panel).find(n => n.className === "drill-panel");
 assert.ok(drill.textContent.includes("探索性（非正式） · C · v4-pro · 废液 · 开放式"));
 assert.ok(drill.textContent.includes("并排 C · 标签 · Clab_ws_01"));
+S.tables = {...data, tables: [{...table, cohort: "confirmatory", note: "确认批（测试）"}]}; renderTables();
+const confirmed = $("#tables-view");
+for (const word of ["确认批（预注册，分开报告）", "批次说明（COHORT_NOTE.txt）：确认批（测试）", "与正式运行、其他确认批分开报告，不合并"])
+  assert.ok(confirmed.textContent.includes(word), word);
+assert.ok(all(confirmed).some(n => n.className?.includes("b-confirmatory")));
+assert.ok(all(confirmed).some(n => n.className === "big-note " && n.textContent.startsWith("确认批：")));
+assert.ok(!all(confirmed).some(n => /\bb-(formal|exploratory)\b/.test(n.className || "")) && !confirmed.textContent.includes("探索性（非正式）"));
 `, context);
 '''  # noqa: E501
     result = subprocess.run([node, "-e", harness, str(CONSOLE / "web/app.js")],

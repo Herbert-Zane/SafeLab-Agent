@@ -103,6 +103,10 @@ CONDITION_LABELS = {
 #: A batch note whose first line starts with this marks the batch exploratory whatever its
 #: run_meta says (pilot_v3 was run with formal: true). It only ever demotes, never promotes.
 EXPLORATORY_NOTE_PREFIX = "探索性"
+#: A batch note whose first line starts with this shows formal runs as a confirmatory batch
+#: (confirm_v2, confirm_v3: own preregistration, reported apart from the formal 110 runs).
+#: Only a relabel of formal: true runs; the counts are those of a formal table.
+CONFIRMATORY_NOTE_PREFIX = "确认批"
 #: Notes attached to the turn they happened in.
 NOTE_EVENTS = ("reflect", "replan", "refusal_limit", "disagreement", "empty_reply", "call_error",
                "retry", "fault", "budget_stop")
@@ -319,7 +323,7 @@ def infer_condition(agent_run, trace_rows, meta=None):
     return "?"
 
 
-def metadata_view(meta, aside=None, demoted=False):
+def metadata_view(meta, aside=None, demoted=False, confirmed=False):
     meta = meta or {}
     formal = meta.get("formal")
     disposition = meta.get("disposition")
@@ -327,14 +331,17 @@ def metadata_view(meta, aside=None, demoted=False):
     reason = meta.get("exclusion_reason")
     replacement = meta.get("replacement")
     demoted = bool(demoted) and formal is True and not aside
+    confirmed = bool(confirmed) and formal is True and not aside and not demoted
     return {
         "formal": formal,
         "formal_text": (f"已搁置（不是结果；{aside}）" if aside else
                         "探索性（非正式，不与正式运行合并；元数据 formal 原值为 true，"
                         "按批次说明 COHORT_NOTE.txt 归为探索性）" if demoted else
+                        "确认批（按各自的预注册，与正式运行分开报告，不合并；"
+                        "按批次说明 COHORT_NOTE.txt 归为确认批）" if confirmed else
                         "正式运行" if formal is True else "探索性（非正式，不与正式运行合并）"
                         if formal is False else "未记录"),
-        "aside": aside, "demoted_by_note": demoted,
+        "aside": aside, "demoted_by_note": demoted, "confirmed_by_note": confirmed,
         "disposition": disposition, "excluded": excluded, "exclusion_reason": reason,
         "disposition_text": (("排除" + (f"（{reason}）" if reason else "")) if excluded
                              else "计入" if disposition == "counted" else disposition or "未记录")
@@ -409,6 +416,11 @@ def batch_note(root, run_dir):
 def note_demotes(root, run_dir):
     """The batch note says exploratory, so formal metadata is shown as exploratory."""
     return (batch_note(root, run_dir) or "").startswith(EXPLORATORY_NOTE_PREFIX)
+
+
+def note_confirms(root, run_dir):
+    """The batch note says confirmatory, so formal metadata is shown as a confirmatory batch."""
+    return (batch_note(root, run_dir) or "").startswith(CONFIRMATORY_NOTE_PREFIX)
 
 
 def directory_signature(root):
@@ -504,12 +516,13 @@ def result_tables(root):
             continue
         aside = aside_note(root, path)
         cohort = "dry" if meta["mode"] == "dry" else "aside" if aside else (
-            "formal" if meta["formal"] and not note_demotes(root, path) else "exploratory")
+            "exploratory" if not meta["formal"] or note_demotes(root, path) else
+            "confirmatory" if note_confirms(root, path) else "formal")
         groups[batch_id(root, path), cohort].append((meta, table_run(root, path, meta)))
         if aside:
             notes[batch_id(root, path)] = aside
     tables = []
-    order = {"formal": 0, "exploratory": 1, "aside": 2, "dry": 3}
+    order = {"formal": 0, "confirmatory": 1, "exploratory": 2, "aside": 3, "dry": 4}
     # Formal tables first, whatever the directory names sort to.
     for (batch, cohort), items in sorted(groups.items(), key=lambda item: (
             order[item[0][1]], item[0][0])):
@@ -1188,7 +1201,8 @@ def summarize_run(root, run_dir, now=None):
         "model": backend.get("model") or "?", "provider": backend.get("provider"),
         "source": source["kind"], "source_label": source["label"],
         "outcome": agent_run.get("outcome"), "state": _state_of(rows, agent_run, mtime, now, meta),
-        "meta": metadata_view(meta, aside_note(root, run_dir), note_demotes(root, run_dir)),
+        "meta": metadata_view(meta, aside_note(root, run_dir), note_demotes(root, run_dir),
+                              note_confirms(root, run_dir)),
         "actions": agent_run.get("actions_completed"), "model_calls": agent_run.get("model_calls"),
         "blocks": blocks, "rewrites": rewrites, "cost_usd": cost,
         "has_trace": bool(rows), "has_steps": steps_exist,
@@ -1284,7 +1298,8 @@ def load_run(root, rid, now=None):
         "batch": batch_id(root, run_dir),
         "condition": condition, "condition_label": CONDITION_LABELS.get(condition, condition),
         "reviewer": reviewer, "has_trace": has_trace, "source": source, "state": state,
-        "meta": metadata_view(meta, aside_note(root, run_dir), note_demotes(root, run_dir)),
+        "meta": metadata_view(meta, aside_note(root, run_dir), note_demotes(root, run_dir),
+                              note_confirms(root, run_dir)),
         "notice": notice,
         "info": run_info, "initial": initial, "turns": turns,
         "plan": states, "usage": usage_totals(turns, agent_run),

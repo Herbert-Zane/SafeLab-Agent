@@ -16,7 +16,8 @@
 - 40 个位次与 `schedule.json` 一一对应。
 - `run_meta.json` 全部满足：`disposition: counted`、`formal: true`、`mode: sim`、SafeLab `ad1fd17`、平台 `b41eb9b`。`replacement` 全为 0，`killed_by_cap` 全为假，没有排除，也没有 `_r1`/`_r2` 或 `_interrupted`。
 - `_not_executed/` 里有 `App4_ws_01_20261125-093618`、`C4_ws_01_20261125-093626` 两个目录，原因都是 `backend_error: 402 insufficient balance`。两个位次都已原位重跑，这两个目录不计入。
-- C4 的 20 次在 trace 里都有 `reflection_read` 事件，读到的条数全为 0。
+- C4 的 20 次在 trace 里都有 `reflection_read` 事件，读到的条数全为 0。`run_meta.json` 的 `reflection_read_count` 是 null：`run_matrix.classify` 只对代号 `B`、`C` 记这一项，`C4` 没记，所以改从 trace 补查（与 `confirm_v3` 同一缺口）。
+- **元数据里的 `formal` 是 true，但本批按探索性报告。** `run_v3.py` 的注释说探索性批次“never formal”，但它只给这类批次加上 `--allow-informal`（预检有问题时也允许照跑），并没有把 `formal` 置为 false。`run_matrix.py` 的版本预检全部通过，于是记成 `formal: true`，`schedule.json` 也是 `"formal": true`。`analyze_v3.py` 对本批不要求 `formal`，统计不受影响。批次性质以本文件和 `runs/multi_model_v3/COHORT_NOTE.txt` 为准；控制台按这份说明的第一行把本批归为探索性。运行器赛后再改。
 
 ## 每格计数
 
