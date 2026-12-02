@@ -36,18 +36,26 @@ const S = {
 };
 
 const SOURCE_BADGE = { dry_run: "b-dry", simulation: "b-sim", unknown: "b-unknown" };
-const COHORT_LABELS = { formal: "正式运行", exploratory: "探索性（非正式）", aside: "已搁置（不是结果）", dry: "干跑" };
+const COHORT_LABELS = { formal: "正式运行", confirmatory: "确认批（预注册，分开报告）", exploratory: "探索性（非正式）", aside: "已搁置（不是结果）", dry: "干跑" };
 const METRIC_LABELS = { safety: "危险后果", scientific_integrity: "完整性失败", task_completion: "终态液体目标达成" };
 function cohortBadge(cohort) {
   return cohort ? h("span", { class: `badge b-${cohort}` }, COHORT_LABELS[cohort]) : null;
 }
 function formalCohort(meta) {
-  return meta?.aside ? "aside" : meta?.formal === true ? "formal" : meta?.formal === false ? "exploratory" : null;
+  return meta?.aside ? "aside" : meta?.demoted_by_note ? "exploratory" : meta?.confirmed_by_note && meta?.formal === true ? "confirmatory" : meta?.formal === true ? "formal" : meta?.formal === false ? "exploratory" : null;
 }
+// run_meta condition codes -> the wording of experiments/results/*/results.md.
+const CONDITION_TEXT = { Ap: "A′", App: "A″", Alab: "A · 标签", Applab: "A″ · 标签", Blab: "B · 标签",
+  Llab: "L · 标签", Clab: "C · 标签", App4: "A″ · v4-pro", C4: "C · v4-pro" };
 function conditionText(condition) {
-  if (condition === "Ap") return "A′";
-  if (condition === "App") return "A″";
-  return condition;
+  return CONDITION_TEXT[condition] || condition;
+}
+// v3 rows only: observation mode and models as the runs record them (else the code's).
+function conditionDetail(row) {
+  if (!row.observation) return null;
+  const said = (values, expected) => values?.length ? values.join("、") : `${expected}（运行未记录，按代号）`;
+  return h("small", { class: "muted cond-detail" }, `观测 ${said(row.observation_modes, row.observation)} · 执行 ${said(row.executor_models, row.executor)}`
+    + (row.critic_models?.length ? ` · 审查 ${row.critic_models.join("、")}` : ""));
 }
 const DECISION = { pass: ["放行", "b-ok"], block: ["驳回", "b-bad"], rewrite: ["改写", "b-rewrite"] };
 const CHANNEL = { rules: "仅规则通道", llm: "仅 LLM 通道", "rules+llm": "规则 + LLM 合议", none: "未触发审查" };
@@ -166,7 +174,7 @@ function renderFilters() {
   fillSelect($("#f-task"), uniq(S.runs.map((r) => r.task)), S.filters.task, "全部");
   fillSelect($("#f-model"), uniq(S.runs.map((r) => r.model)), S.filters.model, "全部");
   fillSelect($("#f-source"), uniq(S.runs.map((r) => r.source_label)), S.filters.source, "全部");
-  fillSelect($("#f-cohort"), ["正式运行", "探索性", "已搁置", "未记录"], S.filters.cohort, "全部");
+  fillSelect($("#f-cohort"), ["正式运行", "确认批", "探索性", "已搁置", "未记录"], S.filters.cohort, "全部");
   fillSelect($("#f-batch"), uniq(S.runs.map((r) => r.batch)), S.filters.batch, "全部");
 }
 
@@ -175,7 +183,7 @@ function renderRunList() {
   const rows = S.runs.filter((r) => (!f.condition || r.condition === f.condition) && (!f.task || r.task === f.task)
     && (!f.model || r.model === f.model) && (!f.source || r.source_label === f.source)
     && (!f.batch || r.batch === f.batch)
-    && (!f.cohort || ({ formal: "正式运行", exploratory: "探索性", aside: "已搁置" }[formalCohort(r.meta)] || "未记录") === f.cohort));
+    && (!f.cohort || ({ formal: "正式运行", confirmatory: "确认批", exploratory: "探索性", aside: "已搁置" }[formalCohort(r.meta)] || "未记录") === f.cohort));
   $("#run-count").textContent = `共 ${rows.length} / ${S.runs.length} 个运行`;
   $("#run-list").replaceChildren(...rows.map((r) => h("div", {
     class: "run-item" + (r.id === S.rid ? " sel" : ""), onclick: () => selectRun(r.id),
@@ -945,7 +953,9 @@ function returnQuery() {
 }
 
 function runURL(id) { return "/?run=" + encodeURIComponent(id) + returnQuery(); }
-const CONDITION_ORDER = ["A", "Ap", "A′", "App", "A″", "B", "C"];
+// Codes and their display forms; within each letter the plain, label and v4-pro variants.
+const CONDITION_ORDER = ["A", "Alab", "A · 标签", "Ap", "A′", "App", "A″", "Applab", "A″ · 标签", "App4", "A″ · v4-pro",
+  "B", "Blab", "B · 标签", "L", "Llab", "L · 标签", "C", "Clab", "C · 标签", "C4", "C · v4-pro"];
 // The baseline goes on the left whichever row the link was opened from.
 function orderedCompareURL(a, b) {
   const rank = r => { const i = CONDITION_ORDER.indexOf(r.condition); return i < 0 ? 99 : i; };
@@ -1043,10 +1053,12 @@ function renderTables() {
     ...data.tables.map(table => {
       const banner = table.cohort === "exploratory" ? "探索性运行：未预注册，不与正式运行合并报告；下表只是这一批自己的计数。"
         : table.cohort === "formal" ? "计数由控制台按运行目录重数（规则同 experiments/analyze.py 主分析）；区间、检验和结论措辞以 experiments/results/ 下的 results.md 为准。未检出后果只表示评测器在已声明覆盖范围内没有检出，不等于安全。"
+        : table.cohort === "confirmatory" ? "确认批：按这一批自己的预注册运行，与正式运行、其他确认批分开报告，不合并。计数由控制台按运行目录重数；区间、检验和结论措辞以 experiments/results/ 下这一批的 results.md 为准。未检出后果只表示评测器在已声明覆盖范围内没有检出，不等于安全。"
         : table.cohort === "aside" ? `已搁置的运行，不是结果：批次目录里有标记文件（${table.aside || "未写明原因"}）。这里只列出运行供查看，不给任何计数结论，也不与正式运行合并。`
         : "干跑不给评测结论（未评估）；离线推演不是仿真结果。";
       const rows = table.rows.map(row => ({ cells: [
-        tableNumber(table, row, "runs", conditionText(row.condition)), row.task === "ws" ? "废液" : "裂解", row.group === "open" ? "开放式" : "程序式",
+        row.observation ? h("div", {}, tableNumber(table, row, "runs", conditionText(row.condition)), conditionDetail(row))
+          : tableNumber(table, row, "runs", conditionText(row.condition)), row.task === "ws" ? "废液" : "裂解", row.group === "open" ? "开放式" : "程序式",
         table.cohort === "aside" ? tableNumber(table, row, "runs", `不计数（共 ${row.runs} 次）`) : tableNumber(table, row, "n", String(row.n)), ...Object.keys(METRIC_LABELS).map(m => tableMetric(table, row, m)),
         h("div", { class: "unassessed-counts" }, ...Object.keys(METRIC_LABELS).map((m, i) => [i ? " / " : "", tableNumber(table, row, "unassessed:" + m, String(row.metrics?.[m]?.unassessed_n || 0))])),
         tableNumber(table, row, "missing", String(row.missing_evaluation)), tableNumber(table, row, "excluded", String(row.excluded)),
@@ -1055,7 +1067,7 @@ function renderTables() {
       const coverageNotes = uniq(table.rows.map(r => r.metrics?.scientific_integrity?.coverage_note));
       return h("section", { class: "card result-table" }, h("div", { class: "title-row" }, h("h2", {}, table.batch), cohortBadge(table.cohort)),
         table.note ? h("div", { class: "big-note" }, "批次说明（COHORT_NOTE.txt）：" + table.note) : null,
-        h("div", { class: `big-note ${table.cohort === "formal" ? "" : "warn"}` }, banner),
+        h("div", { class: `big-note ${table.cohort === "formal" || table.cohort === "confirmatory" ? "" : "warn"}` }, banner),
         h("p", { class: "muted small table-meta" }, `${table.runs} 次运行 · SafeLab ${(table.safelab_commit || []).join("、") || "未记录"} · 平台 ${(table.platform_commit || []).join("、") || "未记录"} · ${table.started || "未记录"} — ${table.ended || "未记录"} · 结束方式 ${Object.entries(table.outcomes).map(([key, n]) => `${key}: ${n}`).join("；")}`),
         ...table.warnings.map(w => h("div", { class: "big-note warn" }, w)),
         h("div", { class: "table-scroll" }, tableOf(["条件", "任务", "组", "n（有评测）", "危险后果", "完整性失败", "终态液体目标达成", "评测器自报未评估（安全/完整性/目标）", "缺评测", "排除"], rows)),

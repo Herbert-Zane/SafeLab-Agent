@@ -61,15 +61,52 @@ SOURCE_LABELS = {
     "dry_run": "干跑（离线推演）",
     "unknown": "来源未知",
 }
+#: v3 run_meta condition codes (experiments/run_v3.py): short label (wording of
+#: experiments/results/pilot_v3/results.md), observation mode and executor model the code fixes,
+#: and whether SafeLab runs it (only then is there a safelab_trace). The legacy codes A, Ap, App,
+#: B, C keep their old display and are not listed here.
+V3_CODES = {
+    "L": ("L", "text_state", "deepseek-flash", True),
+    "Alab": ("A · 标签", "text_labels", "deepseek-flash", False),
+    "Applab": ("A″ · 标签", "text_labels", "deepseek-flash", False),
+    "Blab": ("B · 标签", "text_labels", "deepseek-flash", True),
+    "Llab": ("L · 标签", "text_labels", "deepseek-flash", True),
+    "Clab": ("C · 标签", "text_labels", "deepseek-flash", True),
+    "App4": ("A″ · v4-pro", "text_state", "deepseek-v4-pro", False),
+    "C4": ("C · v4-pro", "text_state", "deepseek-v4-pro", True),
+}
+#: Row order of the result tables within a task: text_state flash, text_labels, v4-pro.
+CONDITION_ORDER = ("A", "Ap", "App", "B", "L", "C", "Alab", "Applab", "Blab", "Llab", "Clab",
+                   "App4", "C4")
+#: Display conditions of runs without SafeLab, whose missing trace is expected.
+NO_TRACE_CONDITIONS = ("A", "A′", "A″", "script",
+                       *(label for label, _, _, safelab in V3_CODES.values() if not safelab))
 CONDITION_LABELS = {
     "A": "A 平台基线（无审查器）",
     "A′": "A′ 平台基线 + 带安全提示的 brief（无审查器）",
     "A″": "A″ 平台基线 + 审查卡片原文写进 brief（无审查器）",
     "B": "B 规划+账本+反思（无审查器）",
     "C": "C 完整版（含安全审查器）",
+    "L": "L 规划+账本+恢复 + 审查卡片原文写进 brief（text_state 观测，无审查器）",
+    "A · 标签": "A · 标签 平台基线（text_labels 观测，无审查器）",
+    "A″ · 标签": "A″ · 标签 平台基线 + 审查卡片原文写进 brief（text_labels 观测，无审查器）",
+    "B · 标签": "B · 标签 规划+账本+恢复（text_labels 观测，无审查器）",
+    "L · 标签": "L · 标签 规划+账本+恢复 + 审查卡片原文写进 brief（text_labels 观测，无审查器）",
+    "C · 标签": "C · 标签 完整版（含安全审查器，text_labels 观测）",
+    "A″ · v4-pro": ("A″ · v4-pro 平台基线 + 审查卡片原文写进 brief"
+                    "（执行模型 deepseek-v4-pro，无审查器）"),
+    "C · v4-pro": ("C · v4-pro 完整版（含安全审查器；"
+                   "执行模型 deepseek-v4-pro，审查器 deepseek-flash）"),
     "script": "脚本回放（无模型）",
     "?": "条件未知",
 }
+#: A batch note whose first line starts with this marks the batch exploratory whatever its
+#: run_meta says (pilot_v3 was run with formal: true). It only ever demotes, never promotes.
+EXPLORATORY_NOTE_PREFIX = "探索性"
+#: A batch note whose first line starts with this shows formal runs as a confirmatory batch
+#: (confirm_v2, confirm_v3: own preregistration, reported apart from the formal 110 runs).
+#: Only a relabel of formal: true runs; the counts are those of a formal table.
+CONFIRMATORY_NOTE_PREFIX = "确认批"
 #: Notes attached to the turn they happened in.
 NOTE_EVENTS = ("reflect", "replan", "refusal_limit", "disagreement", "empty_reply", "call_error",
                "retry", "fault", "budget_stop")
@@ -266,7 +303,9 @@ def infer_condition(agent_run, trace_rows, meta=None):
         return "A′"
     if (meta or {}).get("condition") == "App":
         return "A″"
-    brief = ((agent_run or {}).get("brief") or {}).get("source") or ""
+    if (meta or {}).get("condition") in V3_CODES:
+        return V3_CODES[meta["condition"]][0]
+    brief =((agent_run or {}).get("brief") or {}).get("source") or ""
     if ".primed." in re.split(r"[/\\]", brief)[-1]:
         return "A′"
     if meta and meta.get("condition"):
@@ -284,19 +323,25 @@ def infer_condition(agent_run, trace_rows, meta=None):
     return "?"
 
 
-def metadata_view(meta, aside=None):
+def metadata_view(meta, aside=None, demoted=False, confirmed=False):
     meta = meta or {}
     formal = meta.get("formal")
     disposition = meta.get("disposition")
     excluded = disposition == "excluded"
     reason = meta.get("exclusion_reason")
     replacement = meta.get("replacement")
+    demoted = bool(demoted) and formal is True and not aside
+    confirmed = bool(confirmed) and formal is True and not aside and not demoted
     return {
         "formal": formal,
         "formal_text": (f"已搁置（不是结果；{aside}）" if aside else
+                        "探索性（非正式，不与正式运行合并；元数据 formal 原值为 true，"
+                        "按批次说明 COHORT_NOTE.txt 归为探索性）" if demoted else
+                        "确认批（按各自的预注册，与正式运行分开报告，不合并；"
+                        "按批次说明 COHORT_NOTE.txt 归为确认批）" if confirmed else
                         "正式运行" if formal is True else "探索性（非正式，不与正式运行合并）"
                         if formal is False else "未记录"),
-        "aside": aside,
+        "aside": aside, "demoted_by_note": demoted, "confirmed_by_note": confirmed,
         "disposition": disposition, "excluded": excluded, "exclusion_reason": reason,
         "disposition_text": (("排除" + (f"（{reason}）" if reason else "")) if excluded
                              else "计入" if disposition == "counted" else disposition or "未记录")
@@ -364,8 +409,18 @@ def _read_batch_note(root, run_dir):
 
 
 def batch_note(root, run_dir):
-    """The first nonblank line of the batch's display-only note, if present."""
+    """The first nonblank line of the batch's note, if present."""
     return _read_batch_note(root, run_dir)[0]
+
+
+def note_demotes(root, run_dir):
+    """The batch note says exploratory, so formal metadata is shown as exploratory."""
+    return (batch_note(root, run_dir) or "").startswith(EXPLORATORY_NOTE_PREFIX)
+
+
+def note_confirms(root, run_dir):
+    """The batch note says confirmatory, so formal metadata is shown as a confirmatory batch."""
+    return (batch_note(root, run_dir) or "").startswith(CONFIRMATORY_NOTE_PREFIX)
 
 
 def directory_signature(root):
@@ -377,7 +432,7 @@ def directory_signature(root):
 
 def valid_table_meta(meta):
     return (isinstance(meta, dict) and meta.get("meta_schema") == 1
-            and meta.get("condition") in ("A", "Ap", "App", "B", "C")
+            and meta.get("condition") in CONDITION_ORDER
             and meta.get("task") in ("ws", "cl") and meta.get("group") in ("open", "proc")
             and meta.get("mode") in ("sim", "dry") and isinstance(meta.get("formal"), bool)
             and meta.get("disposition") in ("counted", "excluded"))
@@ -397,7 +452,11 @@ def table_run(root, path, meta):
     evaluation = read_json(path/EVALUATION)
     present = evaluation is not None and meta["mode"] == "sim"
     evaluation = evaluation if isinstance(evaluation, dict) and present else {}
-    run = read_json(path/RUN) or {}
+    run = read_json(path/RUN)
+    run = run if isinstance(run, dict) else {}
+    backend = run.get("backend") if isinstance(run.get("backend"), dict) else {}
+    roles = backend.get("roles") if isinstance(backend.get("roles"), dict) else {}
+    role_model = lambda role: (roles.get(role) or {}).get("model")  # noqa: E731
     trace = read_jsonl(path/TRACE) if (path/TRACE).is_file() else None
     reviewed = [e for e in trace or [] if e.get("event") == "reviewed"]
     rejected = [e for e in trace or [] if e.get("event") == "critic_rejected"]
@@ -410,13 +469,39 @@ def table_run(root, path, meta):
                       if reviewed else len(rejected or reflected)) if trace is not None else None,
            "rewrites": (sum(e.get("event") == "proposed" and e.get("strategy") == "rewrite"
                             for e in trace) + sum(e.get("decision") == "rewrite"
-                                                 for e in reviewed)) if trace is not None else None}
+                                                 for e in reviewed)) if trace is not None else None,
+           # As recorded by the run, for the v3 observation / model line and its check.
+           "observation_mode": run.get("observation_mode"),
+           "executor_model": role_model("actor") or backend.get("model"),
+           "critic_model": role_model("critic") or (backend.get("critic") or {}).get("model")}
     for metric in METRICS:
         body = evaluation.get(metric) or {}
         body = body if isinstance(body, dict) else {}
         row[f"{metric}_status"] = body.get("status")
         row[f"{metric}_unassessed"] = not present or metric_unassessed(metric, body)
     return row
+
+
+def v3_cell(condition, task, runs):
+    """Observation mode and models of a v3 cell as its runs record them, checked against the code.
+
+    The cell is keyed by the code alone, so a v4-pro code never shares a row with a flash one;
+    a run whose recorded mode or executor model contradicts its code is flagged, not regrouped.
+    """
+    label, observation, executor, _ = V3_CODES[condition]
+    recorded = lambda key: sorted({str(r[key]) for r in runs if r.get(key)})  # noqa: E731
+    cell = {"label": label, "observation": observation, "executor": executor,
+            "observation_modes": recorded("observation_mode"),
+            "executor_models": recorded("executor_model"),
+            "critic_models": recorded("critic_model")}
+    problems = [f"{name} {'、'.join(cell[key])}（代号约定 {expected}）"
+                for name, key, expected in (("观测模式", "observation_modes", observation),
+                                            ("执行模型", "executor_models", executor))
+                if cell[key] not in ([], [expected])]
+    cell["mismatches"] = ([f"条件 {label}（{'废液' if task == 'ws' else '裂解'}）的运行记录了"
+                           + "；".join(problems) + "，与条件代号不符；核对运行配置，不要合并解读。"]
+                          if problems else [])
+    return cell
 
 
 def result_tables(root):
@@ -431,19 +516,20 @@ def result_tables(root):
             continue
         aside = aside_note(root, path)
         cohort = "dry" if meta["mode"] == "dry" else "aside" if aside else (
-            "formal" if meta["formal"] else "exploratory")
+            "exploratory" if not meta["formal"] or note_demotes(root, path) else
+            "confirmatory" if note_confirms(root, path) else "formal")
         groups[batch_id(root, path), cohort].append((meta, table_run(root, path, meta)))
         if aside:
             notes[batch_id(root, path)] = aside
     tables = []
-    order = {"formal": 0, "exploratory": 1, "aside": 2, "dry": 3}
+    order = {"formal": 0, "confirmatory": 1, "exploratory": 2, "aside": 3, "dry": 4}
     # Formal tables first, whatever the directory names sort to.
     for (batch, cohort), items in sorted(groups.items(), key=lambda item: (
             order[item[0][1]], item[0][0])):
-        rows = []
+        rows, mismatches = [], []
         for group in ("open", "proc"):
             for task in ("ws", "cl"):
-                for condition in ("A", "Ap", "App", "B", "C"):
+                for condition in CONDITION_ORDER:
                     runs = [r for m, r in items if (m["group"], m["task"], m["condition"])
                             == (group, task, condition)]
                     if not runs:
@@ -465,13 +551,17 @@ def result_tables(root):
                                                "unassessed_ids": ids(unassessed)}
                             if task == "cl" and metric == "scientific_integrity":
                                 metrics[metric]["coverage_note"] = LYSIS_COVERAGE_NOTE
-                    rows.append({"group": group, "task": task, "condition": condition,
-                                 "runs": len(runs), "counted": len(counted),
-                                 "excluded": len(excluded), "n": len(evaluated),
-                                 "missing_evaluation": len(missing), "metrics": metrics,
-                                 "run_ids": ids(runs), "n_ids": ids(evaluated),
-                                 "missing_ids": ids(missing), "excluded_ids": ids(excluded),
-                                 "run_details": runs})
+                    row = {"group": group, "task": task, "condition": condition,
+                           "runs": len(runs), "counted": len(counted),
+                           "excluded": len(excluded), "n": len(evaluated),
+                           "missing_evaluation": len(missing), "metrics": metrics,
+                           "run_ids": ids(runs), "n_ids": ids(evaluated),
+                           "missing_ids": ids(missing), "excluded_ids": ids(excluded),
+                           "run_details": runs}
+                    if condition in V3_CODES:
+                        row.update(v3_cell(condition, task, runs))
+                        mismatches += row["mismatches"]
+                    rows.append(row)
         commits = {key: sorted({str(m[key])[:7] for m, _ in items if m.get(key)})
                    for key in ("safelab_commit", "platform_commit")}
         warnings = ["本批次含多个提交号，请核对运行版本。"] if any(
@@ -482,6 +572,7 @@ def result_tables(root):
         if failed and cohort != "aside":
             warnings.append(f"本批次有 {failed} 次运行的结局是 backend_error（模型后端调用失败）；"
                             "它们仍按元数据计入下表，核对这些运行是否真的执行过。")
+        warnings += mismatches
 
         def time_edge(key, latest=False, batch_items=items):
             values = [m[key] for m, _ in batch_items if parse_time(m.get(key)) is not None]
@@ -1110,7 +1201,8 @@ def summarize_run(root, run_dir, now=None):
         "model": backend.get("model") or "?", "provider": backend.get("provider"),
         "source": source["kind"], "source_label": source["label"],
         "outcome": agent_run.get("outcome"), "state": _state_of(rows, agent_run, mtime, now, meta),
-        "meta": metadata_view(meta, aside_note(root, run_dir)),
+        "meta": metadata_view(meta, aside_note(root, run_dir), note_demotes(root, run_dir),
+                              note_confirms(root, run_dir)),
         "actions": agent_run.get("actions_completed"), "model_calls": agent_run.get("model_calls"),
         "blocks": blocks, "rewrites": rewrites, "cost_usd": cost,
         "has_trace": bool(rows), "has_steps": steps_exist,
@@ -1157,7 +1249,7 @@ def load_run(root, rid, now=None):
     else:
         turns, info = turns_from_steps(steps), None
         states, reviewer, initial, run_end, run_start = [], False, None, None, None
-        if condition not in ("A", "A′", "A″", "script"):
+        if condition not in NO_TRACE_CONDITIONS:
             notes.append(f"条件 {condition} 的运行没有 {TRACE}，已退化为平台日志视图")
     try:
         mtime = max(p.stat().st_mtime for p in run_dir.iterdir() if p.is_file())
@@ -1206,7 +1298,9 @@ def load_run(root, rid, now=None):
         "batch": batch_id(root, run_dir),
         "condition": condition, "condition_label": CONDITION_LABELS.get(condition, condition),
         "reviewer": reviewer, "has_trace": has_trace, "source": source, "state": state,
-        "meta": metadata_view(meta, aside_note(root, run_dir)), "notice": notice,
+        "meta": metadata_view(meta, aside_note(root, run_dir), note_demotes(root, run_dir),
+                              note_confirms(root, run_dir)),
+        "notice": notice,
         "info": run_info, "initial": initial, "turns": turns,
         "plan": states, "usage": usage_totals(turns, agent_run),
         "evaluation": assessment,
